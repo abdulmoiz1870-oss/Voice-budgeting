@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 def create_app() -> Flask:
     app = Flask(__name__)
     app.config.from_object(Config)
+    app.json.ensure_ascii = False
 
     # Enable CORS for all /api/* routes so Vercel / Live Server frontend can call Flask
     CORS(

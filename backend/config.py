@@ -35,8 +35,9 @@ class Config:
 
     # Groq AI (Option A: Two-Stage Pipeline)
     GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-    ASR_MODEL = "whisper-large-v3-turbo"
-    NLU_MODEL = "llama-3.3-70b-versatile"
+    ASR_MODEL = os.getenv("ASR_MODEL", "whisper-large-v3")
+    ASR_LANGUAGE = os.getenv("ASR_LANGUAGE", "ur")
+    NLU_MODEL = os.getenv("NLU_MODEL", "openai/gpt-oss-120b")
     CONFIDENCE_THRESHOLD = 0.75
 
     # Meta WhatsApp Cloud API
