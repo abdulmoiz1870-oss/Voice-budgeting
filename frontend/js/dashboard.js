@@ -13,6 +13,10 @@
   let categories = FALLBACK_CATEGORIES;
   let pending = { source: "manual", transcript: null, confidence: null, needs_review: false };
   let editingId = null;
+  let lastFocus = null;
+  let refreshSeq = 0;
+  let saving = false;
+  const EMPTY_TEXT = "No transactions for this month yet. Record, upload or type one above.";
 
   const $ = (id) => document.getElementById(id);
   const money = (n) => "Rs. " + Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -45,6 +49,7 @@
     async create(data) { const row = { ...data, id: ++nextId }; mock.push(row); return row; },
     async update(id, data) {
       const row = mock.find((r) => r.id === id);
+      if (!row) throw new Error("Transaction not found");
       Object.assign(row, data, { needs_review: false });
       return row;
     },
@@ -73,9 +78,17 @@
 
   /* ---------- Rendering ---------- */
   async function refresh() {
+    const seq = ++refreshSeq; // lets us ignore stale responses when filters change quickly
     const month = $("filter-month").value || thisMonth();
     const type = $("filter-type").value;
-    const all = await store.list({ month });
+    let all;
+    try { all = await store.list({ month }); }
+    catch (err) {
+      if (seq === refreshSeq) { $("txn-body").replaceChildren(); $("empty-state").textContent = "Could not load transactions."; $("empty-state").hidden = false; }
+      return;
+    }
+    if (seq !== refreshSeq) return;
+    $("empty-state").textContent = EMPTY_TEXT;
 
     const income = all.filter((r) => r.type === "income").reduce((s, r) => s + Number(r.amount), 0);
     const expense = all.filter((r) => r.type === "expense").reduce((s, r) => s + Number(r.amount), 0);
@@ -140,6 +153,7 @@
 
   async function saveCard(e) {
     e.preventDefault();
+    if (saving) return; // ignore double clicks
     const amount = parseFloat($("f-amount").value);
     if (!(amount > 0)) { setMessage("Enter an amount greater than zero."); return; }
     const payload = {
@@ -148,6 +162,8 @@
       source: pending.source, raw_transcript: pending.transcript, confidence: pending.confidence,
       needs_review: false, // the user just reviewed it
     };
+    const btn = $("txn-form").querySelector('[type="submit"]');
+    saving = true; btn.disabled = true;
     try {
       await store.create(payload);
       $("txn-form").reset(); resetCard();
@@ -155,11 +171,13 @@
       $("filter-month").value = payload.transaction_date.slice(0, 7);
       await refresh();
     } catch (err) { setMessage("Could not save: " + err.message); }
+    finally { saving = false; btn.disabled = false; }
   }
 
   /* ---------- Edit modal ---------- */
   function openEdit(r) {
     editingId = r.id;
+    lastFocus = document.activeElement;
     $("e-type").value = r.type;
     fillCategories($("e-category"), r.type, r.category);
     $("e-amount").value = r.amount;
@@ -168,23 +186,32 @@
     $("edit-modal").classList.add("open");
     $("e-amount").focus();
   }
-  function closeEdit() { $("edit-modal").classList.remove("open"); editingId = null; if (location.hash === "#edit-modal") history.replaceState(null, "", location.pathname); }
+  function closeEdit() {
+    const modal = $("edit-modal");
+    if (!modal.classList.contains("open") && location.hash !== "#edit-modal") return;
+    modal.classList.remove("open"); editingId = null;
+    if (location.hash === "#edit-modal") history.replaceState(null, "", location.pathname);
+    if (lastFocus && lastFocus.isConnected) lastFocus.focus();
+    lastFocus = null;
+  }
 
   async function saveEdit(e) {
     e.preventDefault();
     const amount = parseFloat($("e-amount").value);
     if (!(amount > 0)) { $("e-amount").focus(); return; }
-    await store.update(editingId, {
-      type: $("e-type").value, amount, category: $("e-category").value,
-      description: $("e-description").value.trim(), transaction_date: $("e-date").value,
-    });
+    try {
+      await store.update(editingId, {
+        type: $("e-type").value, amount, category: $("e-category").value,
+        description: $("e-description").value.trim(), transaction_date: $("e-date").value || today(),
+      });
+    } catch (err) { alert("Could not save changes: " + err.message); return; }
     closeEdit();
     await refresh();
   }
 
   async function removeRow(r) {
     if (!confirm("Delete this " + r.category + " transaction of " + money(r.amount) + "?")) return;
-    await store.remove(r.id);
+    try { await store.remove(r.id); } catch (err) { alert("Could not delete: " + err.message); return; }
     await refresh();
   }
 
