@@ -16,6 +16,8 @@
   let chunks = [];
   let timerId = null;
   let startedAt = 0;
+  let starting = false;
+  const TIMEOUT_MS = 45000;
 
   const pad = (n) => String(n).padStart(2, "0");
   const clock = (s) => pad(Math.floor(s / 60)) + ":" + pad(s % 60);
@@ -48,21 +50,24 @@
     setBusy(true);
     note("");
     setStatus("Understanding your audio...");
+    const ctl = new AbortController();
+    const timeout = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     const form = new FormData();
     form.append("audio", blob, filename);
     form.append("source", source);
     try {
-      const res = await fetch(API + "/voice/parse", { method: "POST", body: form, headers: await authHeaders() });
+      const res = await fetch(API + "/voice/parse", { method: "POST", body: form, headers: await authHeaders(), signal: ctl.signal });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || data.message || "Server error (" + res.status + ")");
       setStatus("Done. Check the details below, then save.");
       if (handlers.onResult) handlers.onResult(data);
     } catch (err) {
       setStatus("Could not process the audio.");
-      note(err instanceof TypeError
-        ? "Cannot reach the server. Check that Flask is running on port 5000."
+      note(err.name === "AbortError" ? "The server took too long to respond. Try a shorter clip."
+        : err instanceof TypeError ? "Cannot reach the server. Check that Flask is running on port 5000."
         : err.message, true);
     } finally {
+      clearTimeout(timeout);
       setBusy(false);
     }
   }
@@ -74,10 +79,12 @@
 
   async function startRecording() {
     note("");
+    if (starting) return; // permission prompt already open
     if (!navigator.mediaDevices || !window.MediaRecorder) {
       note("This browser cannot record audio. Use the upload option instead.", true);
       return;
     }
+    starting = true;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
@@ -85,12 +92,13 @@
         ? "Microphone access was blocked. Allow it in the browser address bar and try again."
         : "No microphone was found.", true);
       return;
-    }
+    } finally { starting = false; }
     const mime = pickMime();
     recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     chunks = [];
     recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     recorder.onstop = onStopped;
+    recorder.onerror = () => { stopRecording(); note("Recording failed. Please try again.", true); };
     recorder.start();
 
     startedAt = Date.now();
@@ -128,9 +136,13 @@
   function parseUpload() {
     const file = $("audio-file").files[0];
     if (!file) { note("Choose an audio file first.", true); return; }
+    if (!/\.(mp3|wav|ogg|m4a|webm)$/i.test(file.name)) { note("Unsupported file type. Use mp3, wav, ogg, m4a or webm.", true); return; }
     if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { note("File is larger than " + MAX_UPLOAD_MB + " MB.", true); return; }
     sendAudio(file, file.name, "upload");
   }
+
+  // Release the mic if the user leaves the page mid-recording
+  window.addEventListener("pagehide", () => { if (stream) stream.getTracks().forEach((t) => t.stop()); });
 
   window.VoiceInput = {
     init(h) {
